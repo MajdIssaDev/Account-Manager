@@ -49,6 +49,7 @@ import {
   maybeAutoCheck,
 } from "./updater";
 import { startHiveWatcher, reloadHiveWatcher, livenessFor, sendCommand, sendMany, hiveStatusSnapshot, hiveWorkspacePath, ledgerSnapshot, setHivePanelOpen, isHivePanelOpen, setFarmingStackIntent } from "./hive";
+import { reloadAppInboxWatcher, startAppInboxWatcher } from "./appInbox";
 import { debugMonitor, tryStartLocalDebug } from "./debugGate";
 import type {
   AccountPatch,
@@ -945,6 +946,7 @@ app.whenReady().then(async () => {
       mainWindow?.webContents.send("hive:ledgerChanged", entries);
     },
   });
+  startAppInboxWatcher(getSettings);
   const restored = await restoreRuntimes();
   createMainWindow();
   if (restored > 0) {
