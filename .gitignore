@@ -13,3 +13,6 @@ release
 electron/debug/
 src/debug/
 debug/
+
+# Runtime workspace artifacts written by the app during local dev
+Potassium/
