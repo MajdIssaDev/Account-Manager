@@ -5,4 +5,6 @@ import { defineConfig } from "vite";
 export default defineConfig({
   base: "./",
   build: { target: "es2022" },
+  // allow testing through cloudflare quick tunnels (`cloudflared tunnel --url ...`)
+  preview: { allowedHosts: [".trycloudflare.com"] },
 });

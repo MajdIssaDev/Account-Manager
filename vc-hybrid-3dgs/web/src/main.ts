@@ -29,21 +29,21 @@ async function tryFetchSplat(url: string): Promise<Scene | null> {
   }
 }
 
-async function loadSceneFromUrl(): Promise<Scene> {
+async function loadSceneFromUrl(): Promise<{ scene: Scene; fromFile: boolean }> {
   const q = new URLSearchParams(location.search);
   const want = q.get("scene");
   const synthN = Number(q.get("n") ?? 40000) || 40000;
   if (want && want !== "synthetic") {
     const url = want.includes("/") || want.endsWith(".splat") ? want : `scenes/${want}.splat`;
     const scene = await tryFetchSplat(url);
-    if (scene) return scene;
+    if (scene) return { scene, fromFile: true };
     console.warn(`scene ${url} not found/invalid, using synthetic`);
   } else if (!want) {
     // prefer a real scan when one has been downloaded into public/scenes
     const scene = await tryFetchSplat("scenes/plush.splat");
-    if (scene) return scene;
+    if (scene) return { scene, fromFile: true };
   }
-  return syntheticScene(synthN, 42);
+  return { scene: syntheticScene(synthN, 42), fromFile: false };
 }
 
 async function main(): Promise<void> {
@@ -58,7 +58,7 @@ async function main(): Promise<void> {
     return showFallback(String(e));
   }
 
-  const scene = await loadSceneFromUrl();
+  const { scene, fromFile } = await loadSceneFromUrl();
   engine.setScene(scene);
 
   try {
@@ -81,6 +81,9 @@ async function main(): Promise<void> {
   camera.distance = Math.max(0.5, extent * 0.9);
 
   const params = { ...DEFAULT_PARAMS };
+  // COLMAP-trained scans are y-down, so world "down" is +y there; the synthetic
+  // blob is y-up. The HUD button flips it if a scene disagrees.
+  if (fromFile) params.gravityY = -params.gravityY;
   // radius matches the training distribution (ml/hybrid3dgs/datagen.py)
   const collider: Collider = {
     center: [center[0], center[1], center[2] - extent * 0.3],
@@ -106,6 +109,9 @@ async function main(): Promise<void> {
     ballBtn.classList.toggle("active", ballMode);
   };
   (document.getElementById("reset") as HTMLButtonElement).onclick = () => engine.reset();
+  (document.getElementById("gravity") as HTMLButtonElement).onclick = () => {
+    params.gravityY = -params.gravityY;
+  };
 
   // ---- input ----
   let dragging = false;
