@@ -83,18 +83,42 @@ export class Engine {
   private frame = 0;
   private readbackBusy = false;
   private stats: FrameStats = { visible: 0, affected: 0, gpuMs: null };
+  // TEMP DEBUG: ?skip= bitmask 1=sim 2=preprocess 4=sort 8=draw 16=readback
+  private skip = Number(new URLSearchParams(location.search).get("skip") ?? 0);
 
-  async init(canvas: HTMLCanvasElement): Promise<void> {
+  // readback presentation (software-WebGPU fallback)
+  private presentMode: "canvas" | "readback" = "canvas";
+  private ctx2d: CanvasRenderingContext2D | null = null;
+  private offTexture: GPUTexture | null = null;
+  private offW = 0;
+  private offH = 0;
+  private bufPresent: GPUBuffer | null = null;
+  private presentBusy = false;
+
+  async init(canvas: HTMLCanvasElement, presentMode: "canvas" | "readback" = "canvas"):
+      Promise<void> {
     if (!navigator.gpu) throw new Error("WebGPU unavailable");
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
     if (!adapter) throw new Error("no WebGPU adapter");
     const features: GPUFeatureName[] = [];
     if (adapter.features.has("timestamp-query")) features.push("timestamp-query");
     this.device = await adapter.requestDevice({ requiredFeatures: features });
+    this.device.addEventListener("uncapturederror", (e) =>
+      console.error("WebGPU uncaptured error:", (e as GPUUncapturedErrorEvent).error.message));
+    this.device.lost.then((info) =>
+      console.error(`WebGPU DEVICE LOST at frame ${this.frame}: ${info.reason} ${info.message}`));
     this.canvas = canvas;
-    this.context = canvas.getContext("webgpu")!;
-    this.format = navigator.gpu.getPreferredCanvasFormat();
-    this.context.configure({ device: this.device, format: this.format, alphaMode: "opaque" });
+    this.presentMode = presentMode;
+    if (presentMode === "canvas") {
+      this.context = canvas.getContext("webgpu")!;
+      this.format = navigator.gpu.getPreferredCanvasFormat();
+      this.context.configure({ device: this.device, format: this.format, alphaMode: "opaque" });
+    } else {
+      // Software-WebGPU environments (e.g. SwiftShader on GPU-less machines) can
+      // crash on canvas presentation; render offscreen and blit via 2D canvas.
+      this.ctx2d = canvas.getContext("2d")!;
+      this.format = "rgba8unorm";
+    }
 
     if (features.includes("timestamp-query")) {
       this.querySet = this.device.createQuerySet({ type: "timestamp", count: 8 });
@@ -326,7 +350,7 @@ export class Engine {
       this.querySet ? { querySet: this.querySet, beginningOfPassWriteIndex: i * 2,
                         endOfPassWriteIndex: i * 2 + 1 } : undefined;
 
-    {
+    if (!(this.skip & 1)) {
       const pass = enc.beginComputePass({ timestampWrites: ts(0), label: "sim" });
       pass.setBindGroup(0, this.bgSim);
       if (mode !== Mode.Static) {
@@ -352,28 +376,52 @@ export class Engine {
     }
     {
       const pass = enc.beginComputePass({ timestampWrites: ts(2), label: "prep+sort" });
-      pass.setBindGroup(0, this.bgPre);
-      pass.setPipeline(this.pPreprocess);
-      pass.dispatchWorkgroups(wg);
-      pass.setBindGroup(0, this.bgSort);
-      pass.setPipeline(this.pSort["clear_hist"]);
-      pass.dispatchWorkgroups(256);
-      pass.setPipeline(this.pSort["histogram"]);
-      pass.dispatchWorkgroups(wg);
-      pass.setPipeline(this.pSort["scan_blocks"]);
-      pass.dispatchWorkgroups(256);
-      pass.setPipeline(this.pSort["scan_top"]);
-      pass.dispatchWorkgroups(1);
-      pass.setPipeline(this.pSort["add_offsets"]);
-      pass.dispatchWorkgroups(256);
-      pass.setPipeline(this.pSort["scatter"]);
-      pass.dispatchWorkgroups(wg);
+      if (!(this.skip & 2)) {
+        pass.setBindGroup(0, this.bgPre);
+        pass.setPipeline(this.pPreprocess);
+        pass.dispatchWorkgroups(wg);
+      }
+      if (!(this.skip & 4)) {
+        pass.setBindGroup(0, this.bgSort);
+        pass.setPipeline(this.pSort["clear_hist"]);
+        pass.dispatchWorkgroups(256);
+        pass.setPipeline(this.pSort["histogram"]);
+        pass.dispatchWorkgroups(wg);
+        pass.setPipeline(this.pSort["scan_blocks"]);
+        pass.dispatchWorkgroups(256);
+        pass.setPipeline(this.pSort["scan_top"]);
+        pass.dispatchWorkgroups(1);
+        pass.setPipeline(this.pSort["add_offsets"]);
+        pass.dispatchWorkgroups(256);
+        pass.setPipeline(this.pSort["scatter"]);
+        pass.dispatchWorkgroups(wg);
+      }
       pass.end();
     }
     // instance count -> indirect draw args
     enc.copyBufferToBuffer(this.bufMeta, 4, this.bufIndirect, 4, 4);
-    {
-      const view = this.context.getCurrentTexture().createView();
+    let doPresentReadback = false;
+    if (!(this.skip & 8)) {
+      let view: GPUTextureView;
+      if (this.presentMode === "canvas") {
+        view = this.context.getCurrentTexture().createView();
+      } else {
+        const w = this.canvas.width, h = this.canvas.height;
+        if (!this.offTexture || this.offW !== w || this.offH !== h) {
+          this.offTexture?.destroy();
+          this.offTexture = dev.createTexture({
+            size: [w, h], format: this.format,
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+          });
+          this.bufPresent?.destroy();
+          const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+          this.bufPresent = dev.createBuffer({
+            size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+          this.offW = w;
+          this.offH = h;
+        }
+        view = this.offTexture.createView();
+      }
       const pass = enc.beginRenderPass({
         colorAttachments: [{
           view, loadOp: "clear", storeOp: "store",
@@ -383,20 +431,46 @@ export class Engine {
           ? { querySet: this.querySet, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 }
           : undefined,
       });
-      pass.setPipeline(this.pSplat);
-      pass.setBindGroup(0, this.bgSplat);
-      pass.drawIndirect(this.bufIndirect, 0);
+      if (!(this.skip & 32)) {
+        pass.setPipeline(this.pSplat);
+        pass.setBindGroup(0, this.bgSplat);
+        if (this.skip & 64) pass.draw(4, 0);
+        else pass.drawIndirect(this.bufIndirect, 0);
+      }
       pass.end();
+      if (this.presentMode === "readback" && !this.presentBusy && this.offTexture) {
+        const bytesPerRow = Math.ceil((this.offW * 4) / 256) * 256;
+        enc.copyTextureToBuffer({ texture: this.offTexture },
+          { buffer: this.bufPresent!, bytesPerRow }, [this.offW, this.offH]);
+        doPresentReadback = true;
+      }
     }
 
     if (this.querySet && !this.readbackBusy && this.frame % 10 === 0) {
       enc.resolveQuerySet(this.querySet, 0, 8, this.bufQuery, 0);
       enc.copyBufferToBuffer(this.bufQuery, 0, this.bufQueryRead, 0, 64);
     }
-    const wantStats = !this.readbackBusy && this.frame % 10 === 0;
+    const wantStats = !this.readbackBusy && this.frame % 10 === 0 && !(this.skip & 16);
     if (wantStats) enc.copyBufferToBuffer(this.bufMeta, 0, this.bufReadback, 0, 8);
 
     dev.queue.submit([enc.finish()]);
+
+    if (doPresentReadback) {
+      this.presentBusy = true;
+      const w = this.offW, h = this.offH;
+      const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+      this.bufPresent!.mapAsync(GPUMapMode.READ).then(() => {
+        const src = new Uint8Array(this.bufPresent!.getMappedRange());
+        const img = this.ctx2d!.createImageData(w, h);
+        for (let row = 0; row < h; row++)
+          img.data.set(src.subarray(row * bytesPerRow, row * bytesPerRow + w * 4), row * w * 4);
+        this.bufPresent!.unmap();
+        // rgba8unorm with premultiplied dark background; alpha to opaque for 2D blit
+        for (let i = 3; i < img.data.length; i += 4) img.data[i] = 255;
+        this.ctx2d!.putImageData(img, 0, 0);
+        this.presentBusy = false;
+      }).catch(() => { this.presentBusy = false; });
+    }
 
     if (wantStats) {
       this.readbackBusy = true;

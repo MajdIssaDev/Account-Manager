@@ -227,8 +227,8 @@ fn gather(@builtin(global_invocation_id) gid : vec3u) {
   let inter_r = U.interaction_mult * U.collider_r;
   let d = pos - U.collider_c;
   let near = length(d) < inter_r;
-  let active = (state_u32[i] & 1u) != 0u;
-  if (!near && !active) { return; }
+  let is_active = (state_u32[i] & 1u) != 0u;
+  if (!near && !is_active) { return; }
 
   let slot = atomicAdd(&meta_u32[0], 1u);
   atomicStore(&meta_u32[META_AFFECTED + slot], i);

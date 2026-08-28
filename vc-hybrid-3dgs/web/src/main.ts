@@ -15,17 +15,30 @@ function showFallback(reason: string): void {
   hudEl.style.display = "none";
 }
 
+async function tryFetchSplat(url: string): Promise<Scene | null> {
+  try {
+    const resp = await fetch(url);
+    // dev servers answer missing files with the SPA index.html — reject those
+    if (!resp.ok || resp.headers.get("content-type")?.includes("text/html")) return null;
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength < 32 || buf.byteLength % 32 !== 0) return null;
+    return parseSplat(buf);
+  } catch {
+    return null;
+  }
+}
+
 async function loadSceneFromUrl(): Promise<Scene> {
   const want = new URLSearchParams(location.search).get("scene");
   if (want && want !== "synthetic") {
     const url = want.includes("/") || want.endsWith(".splat") ? want : `scenes/${want}.splat`;
-    const resp = await fetch(url);
-    if (resp.ok) return parseSplat(await resp.arrayBuffer());
-    console.warn(`scene ${url} not found, using synthetic`);
+    const scene = await tryFetchSplat(url);
+    if (scene) return scene;
+    console.warn(`scene ${url} not found/invalid, using synthetic`);
   } else if (!want) {
     // prefer a real scan when one has been downloaded into public/scenes
-    const resp = await fetch("scenes/plush.splat").catch(() => null);
-    if (resp?.ok) return parseSplat(await resp.arrayBuffer());
+    const scene = await tryFetchSplat("scenes/plush.splat");
+    if (scene) return scene;
   }
   return syntheticScene(40000, 42);
 }
@@ -33,9 +46,11 @@ async function loadSceneFromUrl(): Promise<Scene> {
 async function main(): Promise<void> {
   if (!navigator.gpu) return showFallback("navigator.gpu missing");
 
+  const presentMode =
+    new URLSearchParams(location.search).get("present") === "readback" ? "readback" : "canvas";
   const engine = new Engine();
   try {
-    await engine.init(canvas);
+    await engine.init(canvas, presentMode);
   } catch (e) {
     return showFallback(String(e));
   }
@@ -45,10 +60,15 @@ async function main(): Promise<void> {
 
   try {
     const resp = await fetch("weights/weights.bin");
-    if (resp.ok) {
-      const raw = new Uint16Array(await resp.arrayBuffer());
-      engine.setWeights(decodeHalf(raw));
-      console.log(`loaded MLP weights (${raw.length} params)`);
+    if (resp.ok && !resp.headers.get("content-type")?.includes("text/html")) {
+      const buf = await resp.arrayBuffer();
+      if (buf.byteLength === 22188 * 2) {
+        const raw = new Uint16Array(buf);
+        engine.setWeights(decodeHalf(raw));
+        console.log(`loaded MLP weights (${raw.length} params)`);
+      } else {
+        console.warn(`weights.bin has unexpected size ${buf.byteLength}`);
+      }
     }
   } catch { /* hybrid disabled */ }
 
@@ -64,7 +84,8 @@ async function main(): Promise<void> {
     velocity: [0, 0, 0],
   };
   let colliderPrev: Vec3 = [...collider.center];
-  let mode: Mode = Mode.Hybrid;
+  const modeParam = new URLSearchParams(location.search).get("mode");
+  let mode: Mode = modeParam !== null ? (Number(modeParam) as Mode) : Mode.Hybrid;
   let ballMode = false;
 
   // ---- UI ----
@@ -130,7 +151,7 @@ async function main(): Promise<void> {
     const dt = Math.min(0.1, Math.max(1e-4, (now - prevT) / 1000));
     prevT = now;
 
-    const dpr = Math.min(devicePixelRatio, 2);
+    const dpr = presentMode === "readback" ? 0.75 : Math.min(devicePixelRatio, 2);
     const w = Math.floor(canvas.clientWidth * dpr), h = Math.floor(canvas.clientHeight * dpr);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 
