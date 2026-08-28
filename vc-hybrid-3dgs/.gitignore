@@ -1,0 +1,22 @@
+# build outputs
+native/build/
+web/dist/
+web/node_modules/
+site/demo/
+
+# python
+__pycache__/
+*.egg-info/
+ml/data/
+ml/runs/
+.venv/
+
+# generated weights and scene data (regenerate via ml/ and assets/)
+weights/*.bin
+assets/scenes/
+
+# editor / os
+.vscode/
+.idea/
+*.swp
+.DS_Store
