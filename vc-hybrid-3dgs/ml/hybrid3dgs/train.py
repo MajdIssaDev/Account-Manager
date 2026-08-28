@@ -66,6 +66,8 @@ def main() -> None:
 
     rows = len(train)
     t_start = time.time()
+    best_val = float("inf")
+    best_state = None
     for epoch in range(args.epochs):
         model.train()
         perm = torch.randperm(rows, device=device)
@@ -88,11 +90,18 @@ def main() -> None:
             n_batches += 1
         sched.step()
         val_l1, baseline = eval_val()
+        marker = ""
+        if val is None or val_l1 < best_val:
+            best_val = val_l1
+            best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
+            marker = "  *best*"
         print(f"epoch {epoch + 1:3d}/{args.epochs}  train {epoch_loss / n_batches:.5f}  "
               f"val L1 {val_l1:.5f}  physics-only baseline {baseline:.5f}  "
-              f"({time.time() - t_start:.0f}s)")
+              f"({time.time() - t_start:.0f}s){marker}")
 
     args.out.mkdir(parents=True, exist_ok=True)
+    if best_state is not None:
+        model.load_state_dict(best_state)
     torch.save(model.state_dict(), args.out / "model.pt")
     (args.out / "config.json").write_text(json.dumps(vars(args), indent=2, default=str))
     print(f"saved {args.out}/model.pt")

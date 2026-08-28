@@ -11,8 +11,9 @@ ml/data/
 ml/runs/
 .venv/
 
-# generated weights and scene data (regenerate via ml/ and assets/)
-weights/*.bin
+# scene data is fetched, not committed (assets/fetch_scene.py); the trained
+# demo weights (44 KB) and golden files ARE committed so everything works
+# out of the box
 assets/scenes/
 
 # editor / os
