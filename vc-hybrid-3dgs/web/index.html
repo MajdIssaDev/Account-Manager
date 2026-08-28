@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hybrid Deformable 3DGS — Live Demo</title>
+    <style>
+      :root { color-scheme: dark; }
+      html, body { margin: 0; height: 100%; background: #0b0e13; color: #dde3ee;
+                   font: 14px/1.45 system-ui, sans-serif; overflow: hidden; }
+      #canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+      #hud { position: fixed; top: 12px; left: 12px; background: rgba(10, 14, 20, .82);
+             border: 1px solid #2a3242; border-radius: 10px; padding: 10px 14px;
+             backdrop-filter: blur(6px); min-width: 240px; user-select: none; }
+      #hud h1 { font-size: 14px; margin: 0 0 6px; letter-spacing: .02em; }
+      #stats { font-family: ui-monospace, monospace; font-size: 12px; white-space: pre;
+               color: #9fb0c8; margin-bottom: 8px; }
+      .row { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+      button { background: #1a2230; color: #dde3ee; border: 1px solid #2e3950;
+               border-radius: 7px; padding: 5px 10px; cursor: pointer; font-size: 12px; }
+      button:hover { background: #232e42; }
+      button.active { background: #2d4a86; border-color: #4a6db8; }
+      #help { font-size: 11px; color: #718095; margin-top: 8px; max-width: 240px; }
+      #fallback { position: fixed; inset: 0; display: none; place-items: center;
+                  text-align: center; padding: 24px; }
+      #fallback .box { max-width: 560px; background: #131924; border: 1px solid #2a3242;
+                       border-radius: 14px; padding: 28px; }
+      a { color: #7aa5ff; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="hud">
+      <h1>Hybrid Deformable 3DGS</h1>
+      <div id="stats">initializing…</div>
+      <div class="row" id="modes">
+        <button data-mode="0">Static</button>
+        <button data-mode="1">Physics</button>
+        <button data-mode="2" class="active">Hybrid</button>
+      </div>
+      <div class="row">
+        <button id="ballmode">Move ball: off</button>
+        <button id="reset">Reset</button>
+      </div>
+      <div id="help">Drag: orbit &middot; wheel: zoom &middot; “Move ball” (or hold Shift):
+        drag the collider through the splats.</div>
+    </div>
+    <div id="fallback">
+      <div class="box">
+        <h2>WebGPU not available</h2>
+        <p>This live demo needs a browser with WebGPU (Chrome, Edge, or recent
+        Safari/Firefox). Here is the same interaction as a recording:</p>
+        <video src="fallback.mp4" controls autoplay muted loop playsinline
+               style="width:100%;border-radius:10px"></video>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

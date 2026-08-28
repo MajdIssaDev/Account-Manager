@@ -143,7 +143,7 @@ state (render-only refinement), which keeps the sim unconditionally stable.
 ```
 
 `weights/weights.bin`: little-endian f16, layer-major:
-`W1 [out x in, row-major], b1 [out], W2, b2, W3, b3, W4, b4`. Total 22,284 halfs.
+`W1 [out x in, row-major], b1 [out], W2, b2, W3, b3, W4, b4`. Total 22,188 halfs.
 
 ### Fused inference kernel
 

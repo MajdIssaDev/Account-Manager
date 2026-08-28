@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hybrid Deformable 3DGS — real-time physics + learned residuals</title>
+  <meta name="description" content="Real-time deformable 3D Gaussian Splatting: GPU particle physics moves the scene every frame, a small learned residual MLP refines covariance and appearance. C++/CUDA native prototype + from-scratch WebGPU demo." />
+  <style>
+    :root { color-scheme: dark;
+      --bg: #0b0e13; --panel: #121722; --border: #232c3d; --text: #dbe2ee;
+      --muted: #8b9bb4; --accent: #6f9dff; --accent2: #57d0a4; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text);
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 0 20px; }
+    header { padding: 72px 0 36px; }
+    h1 { font-size: clamp(28px, 5vw, 44px); line-height: 1.15; margin: 0 0 14px;
+      letter-spacing: -.02em; }
+    h1 .grad { background: linear-gradient(90deg, var(--accent), var(--accent2));
+      -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .sub { color: var(--muted); font-size: 18px; max-width: 700px; }
+    .cta { display: flex; gap: 12px; margin-top: 26px; flex-wrap: wrap; }
+    .btn { display: inline-block; padding: 11px 20px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--panel); font-weight: 600; }
+    .btn.primary { background: linear-gradient(90deg, #2d4a86, #2c6e5b);
+      border-color: #3a5da8; }
+    .pipeline { font-family: ui-monospace, monospace; font-size: 13px; color: var(--muted);
+      background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px 22px; overflow-x: auto; white-space: pre; margin: 34px 0; }
+    section { margin: 54px 0; }
+    h2 { font-size: 24px; margin: 0 0 8px; }
+    .lede { color: var(--muted); margin: 0 0 20px; }
+    .demo-frame { width: 100%; aspect-ratio: 16/9; border: 1px solid var(--border);
+      border-radius: 14px; background: #05070a; }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      padding: 20px; }
+    .card h3 { margin: 0 0 8px; font-size: 16px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14px; }
+    video, .ph { width: 100%; border-radius: 10px; background: #05070a; display: block; }
+    .ph { aspect-ratio: 16/9; display: grid; place-items: center; color: #46536b;
+      border: 1px dashed var(--border); font-size: 13px; text-align: center; padding: 12px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    td.num { font-family: ui-monospace, monospace; }
+    footer { color: var(--muted); font-size: 13px; padding: 40px 0 60px;
+      border-top: 1px solid var(--border); margin-top: 70px; }
+    code { background: #1a2230; border-radius: 5px; padding: 1px 6px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Hybrid Deformable 3DGS<br /><span class="grad">GPU physics + learned residual refinement</span></h1>
+      <p class="sub">A real-time deformable 3D Gaussian Splatting pipeline: a CUDA/WGSL
+        particle-physics layer moves Gaussian centers and stretches covariances every frame,
+        and a ~22k-parameter residual MLP — trained to distill a 10&times;-substep coupled
+        simulation — refines position, covariance, orientation, and appearance in the
+        interaction zone. Physics is the engine, ML is the polish.</p>
+      <div class="cta">
+        <a class="btn primary" href="demo/index.html">Launch live WebGPU demo</a>
+        <a class="btn" href="https://github.com/">Source on GitHub</a>
+      </div>
+      <div class="pipeline">Static 3DGS scene
+      |
+[Layer A]  GPU physics (CUDA / WGSL compute)     mu, heuristic dSigma   ~1-3 ms
+      |
+[Layer B]  fused residual MLP (single dispatch)  d_mu d_Sigma d_q d_SH  ~2-5 ms
+      |
+3DGS rasterizer (INRIA CUDA / from-scratch WebGPU)                      ~8-12 ms</div>
+    </header>
+
+    <section id="demo">
+      <h2>Try it — no install</h2>
+      <p class="lede">Runs fully in the browser: physics, MLP inference, and splat
+        rasterization are WebGPU compute passes over shared packed buffers. Drag to orbit,
+        toggle “Move ball” (or hold Shift) and push the collider through the splats.
+        Browsers without WebGPU get a recorded fallback automatically.</p>
+      <iframe class="demo-frame" src="demo/index.html" title="Live demo"
+              allow="fullscreen" loading="lazy"></iframe>
+    </section>
+
+    <section id="compare">
+      <h2>Static vs Physics-only vs Hybrid</h2>
+      <p class="lede">The physics layer alone is stable and fast but visually mushy at
+        contacts — splats crack apart and flatten. The residual network closes exactly that
+        gap while touching only the ~5–20% of Gaussians inside the interaction radius.</p>
+      <div class="grid">
+        <div class="card"><h3>Physics-only</h3>
+          <div class="ph">side-by-side capture — record with<br />
+            <code>hybrid3dgs_viewer --bench</code> on a CUDA machine</div>
+          <p>Cheap per-particle integration + covariance heuristic.</p></div>
+        <div class="card"><h3>Hybrid (physics + ML)</h3>
+          <div class="ph">side-by-side capture — record with<br />
+            <code>hybrid3dgs_viewer --bench</code> on a CUDA machine</div>
+          <p>Same physics, plus learned residuals distilled from a 20-substep
+             neighborhood-coupled target simulation.</p></div>
+      </div>
+    </section>
+
+    <section id="method">
+      <h2>Method</h2>
+      <div class="grid">
+        <div class="card"><h3>Layer A — hardcoded physics</h3>
+          <p>Each Gaussian center is a particle: semi-implicit Euler, gravity on activated
+          splats, weak spring to the rest pose, sphere collider with restitution and
+          friction. A heuristic stretches log-scales along per-step motion and compresses
+          orthogonal axes, clamped so splats never explode. Identical math in CUDA, PyTorch,
+          and WGSL — pinned by shared golden files.</p></div>
+        <div class="card"><h3>Layer B — residual MLP</h3>
+          <p>24 runtime-observable features (displacement, velocity, contact geometry,
+          density, stretch state, contact age) &rarr; 4-layer / 96-hidden MLP &rarr;
+          clamped residuals (d&mu;, d log&Sigma;, dq, dSH). Inference is one fused kernel:
+          the whole network per splat in a single CUDA thread / WGSL invocation, f16
+          weights shared byte-for-byte between native and web.</p></div>
+        <div class="card"><h3>Training = distillation</h3>
+          <p>The runtime sim (2 substeps, uncoupled) learns to mimic an offline sim with
+          20 substeps and Laplacian neighborhood coupling. State-space losses plus a
+          residual penalty keep ML a <em>correction</em>, never a replacement; an optional
+          image-space L1 + D-SSIM finetune runs through the gsplat differentiable
+          rasterizer.</p></div>
+        <div class="card"><h3>From-scratch WebGPU rasterizer</h3>
+          <p>Compute preprocessing (cull &rarr; EWA 2D covariance &rarr; compacted
+          instances), GPU counting sort over 16-bit depth keys (histogram &rarr;
+          hierarchical scan &rarr; scatter, 6 dispatches), instanced premultiplied
+          blending. No engine, no three.js — the whole demo is ~40 KB of JS + WGSL.</p></div>
+      </div>
+    </section>
+
+    <section id="bench">
+      <h2>Performance</h2>
+      <p class="lede">Per-stage GPU timings from CUDA events (native) and WebGPU timestamp
+        queries (browser). Numbers below are the design budget at 1080p / ~300k Gaussians;
+        the measured table is regenerated by <code>hybrid3dgs_viewer --bench</code>.</p>
+      <table>
+        <thead><tr><th>Stage</th><th>Budget</th><th>Where</th></tr></thead>
+        <tbody>
+          <tr><td>Physics (all splats)</td><td class="num">1–3 ms</td><td>CUDA / WGSL compute</td></tr>
+          <tr><td>Gather + fused MLP (affected only)</td><td class="num">2–5 ms</td><td>single dispatch</td></tr>
+          <tr><td>Rasterization</td><td class="num">8–12 ms</td><td>INRIA CUDA / custom WebGPU</td></tr>
+          <tr><td><strong>Frame</strong></td><td class="num"><strong>~16–20 ms</strong></td><td>50–60 fps</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="stack">
+      <h2>Stack</h2>
+      <table>
+        <tbody>
+          <tr><th>Native</th><td>C++17, CUDA, INRIA diff-gaussian-rasterization (forward core),
+            GLFW + ImGui, CUDA&rarr;GL PBO interop</td></tr>
+          <tr><th>Web</th><td>TypeScript + WGSL (WebGPU), Vite; zero runtime dependencies</td></tr>
+          <tr><th>ML</th><td>PyTorch (CPU-trainable state distillation), safetensors,
+            optional gsplat image loss; f16 weight blob consumed by both runtimes</td></tr>
+          <tr><th>Validation</th><td>Golden files pin CUDA &harr; PyTorch &harr; WGSL to the
+            same simulation and inference numerics</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer>
+      Hybrid Deformable 3DGS — research prototype. Code MIT; the native viewer links the
+      INRIA rasterizer (research/non-commercial license). Built as a portfolio project for
+      real-time neural graphics research.
+    </footer>
+  </div>
+</body>
+</html>
