@@ -83,8 +83,14 @@ npm run dev        # http://localhost:5173  (Chromium with WebGPU)
 npm run build
 ```
 
-The demo loads `weights/meta.json` + `weights/weights.bin` and a scene file
-(`.ply` or `.splat`). Without WebGPU the page falls back to a recorded video.
+The demo loads `weights/weights.bin` (synced from `weights/` by the build) and a
+`.splat` scene from `web/public/scenes/`, falling back to the deterministic
+synthetic blob. Without WebGPU the page falls back to a recorded video.
+
+URL parameters: `?scene=plush|synthetic|<url>`, `?n=40000` (synthetic splat
+count), `?mode=0|1|2` (Static / Physics / Hybrid), and `?present=readback`
+(renders offscreen and blits through a 2D canvas — needed on software-WebGPU
+machines like SwiftShader, whose swapchain presentation is unstable).
 
 ## The two layers
 
@@ -103,6 +109,15 @@ physics state. The network is trained offline to distill a 10x-substep high-qual
 simulation with neighborhood smoothing into the cheap runtime sim. Inference is one
 fused kernel (all layers in a single dispatch) in both CUDA and WGSL, reading the
 same `weights.bin`.
+
+## Measured results
+
+- On 6 held-out interaction trajectories, the hybrid reduces mean splat position
+  error vs the 20-substep target sim by **48.2%** (11.9 mm -> 6.2 mm) compared to
+  physics-only, at a fixed runtime budget (`python -m hybrid3dgs.eval`).
+- Golden tests pin all implementations together: C++ physics matches the PyTorch
+  reference to 1e-7 over 120 substeps; the fused MLP matches to 8e-6 through the
+  f16 weight blob (`ctest --test-dir native/build`).
 
 ## Performance budget (1080p, ~300k Gaussians, native)
 

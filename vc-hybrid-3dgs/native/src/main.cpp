@@ -362,7 +362,8 @@ int main(int argc, char** argv) {
         app.collider.center[0] = center.x;
         app.collider.center[1] = center.y;
         app.collider.center[2] = center.z - extent * 0.35f;
-        app.collider.radius = std::max(0.05f, extent * 0.06f);
+        // radius matches the training distribution (ml/hybrid3dgs/datagen.py)
+        app.collider.radius = std::max(0.05f, extent * 0.12f);
         std::memcpy(app.collider_prev, app.collider.center, sizeof(app.collider_prev));
 
         IMGUI_CHECKVERSION();

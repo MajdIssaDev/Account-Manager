@@ -8,6 +8,7 @@ const canvas = document.getElementById("canvas") as HTMLCanvasElement;
 const statsEl = document.getElementById("stats")!;
 const fallbackEl = document.getElementById("fallback")!;
 const hudEl = document.getElementById("hud")!;
+const ballEl = document.getElementById("ball") as HTMLDivElement;
 
 function showFallback(reason: string): void {
   console.warn("falling back:", reason);
@@ -29,7 +30,9 @@ async function tryFetchSplat(url: string): Promise<Scene | null> {
 }
 
 async function loadSceneFromUrl(): Promise<Scene> {
-  const want = new URLSearchParams(location.search).get("scene");
+  const q = new URLSearchParams(location.search);
+  const want = q.get("scene");
+  const synthN = Number(q.get("n") ?? 40000) || 40000;
   if (want && want !== "synthetic") {
     const url = want.includes("/") || want.endsWith(".splat") ? want : `scenes/${want}.splat`;
     const scene = await tryFetchSplat(url);
@@ -40,7 +43,7 @@ async function loadSceneFromUrl(): Promise<Scene> {
     const scene = await tryFetchSplat("scenes/plush.splat");
     if (scene) return scene;
   }
-  return syntheticScene(40000, 42);
+  return syntheticScene(synthN, 42);
 }
 
 async function main(): Promise<void> {
@@ -78,9 +81,10 @@ async function main(): Promise<void> {
   camera.distance = Math.max(0.5, extent * 0.9);
 
   const params = { ...DEFAULT_PARAMS };
+  // radius matches the training distribution (ml/hybrid3dgs/datagen.py)
   const collider: Collider = {
     center: [center[0], center[1], center[2] - extent * 0.3],
-    radius: Math.max(0.04, extent * 0.06),
+    radius: Math.max(0.05, extent * 0.12),
     velocity: [0, 0, 0],
   };
   let colliderPrev: Vec3 = [...collider.center];
@@ -163,6 +167,30 @@ async function main(): Promise<void> {
     colliderPrev = [...collider.center];
 
     engine.renderFrame(camera, collider, params, mode);
+
+    // collider ring overlay (CSS pixels, same projection as the splats)
+    {
+      const aspect = canvas.clientWidth / canvas.clientHeight;
+      const m = camera.viewProj(aspect);
+      const [cx, cy, cz] = collider.center;
+      const pw = m[3] * cx + m[7] * cy + m[11] * cz + m[15];
+      const v = camera.view();
+      const depth = v[2] * cx + v[6] * cy + v[10] * cz + v[14];
+      if (pw > 1e-6 && depth > 0) {
+        const nx = (m[0] * cx + m[4] * cy + m[8] * cz + m[12]) / pw;
+        const ny = (m[1] * cx + m[5] * cy + m[9] * cz + m[13]) / pw;
+        const px = (nx * 0.5 + 0.5) * canvas.clientWidth;
+        const py = (ny * 0.5 + 0.5) * canvas.clientHeight;
+        const pr = (collider.radius * (0.5 * canvas.clientHeight / camera.tanFovY())) / depth;
+        ballEl.style.display = "block";
+        ballEl.style.left = `${px - pr}px`;
+        ballEl.style.top = `${py - pr}px`;
+        ballEl.style.width = `${2 * pr}px`;
+        ballEl.style.height = `${2 * pr}px`;
+      } else {
+        ballEl.style.display = "none";
+      }
+    }
 
     frames++;
     if (now - fpsT > 500) {

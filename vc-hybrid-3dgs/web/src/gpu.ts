@@ -83,8 +83,6 @@ export class Engine {
   private frame = 0;
   private readbackBusy = false;
   private stats: FrameStats = { visible: 0, affected: 0, gpuMs: null };
-  // TEMP DEBUG: ?skip= bitmask 1=sim 2=preprocess 4=sort 8=draw 16=readback
-  private skip = Number(new URLSearchParams(location.search).get("skip") ?? 0);
 
   // readback presentation (software-WebGPU fallback)
   private presentMode: "canvas" | "readback" = "canvas";
@@ -350,7 +348,7 @@ export class Engine {
       this.querySet ? { querySet: this.querySet, beginningOfPassWriteIndex: i * 2,
                         endOfPassWriteIndex: i * 2 + 1 } : undefined;
 
-    if (!(this.skip & 1)) {
+    {
       const pass = enc.beginComputePass({ timestampWrites: ts(0), label: "sim" });
       pass.setBindGroup(0, this.bgSim);
       if (mode !== Mode.Static) {
@@ -376,32 +374,28 @@ export class Engine {
     }
     {
       const pass = enc.beginComputePass({ timestampWrites: ts(2), label: "prep+sort" });
-      if (!(this.skip & 2)) {
-        pass.setBindGroup(0, this.bgPre);
-        pass.setPipeline(this.pPreprocess);
-        pass.dispatchWorkgroups(wg);
-      }
-      if (!(this.skip & 4)) {
-        pass.setBindGroup(0, this.bgSort);
-        pass.setPipeline(this.pSort["clear_hist"]);
-        pass.dispatchWorkgroups(256);
-        pass.setPipeline(this.pSort["histogram"]);
-        pass.dispatchWorkgroups(wg);
-        pass.setPipeline(this.pSort["scan_blocks"]);
-        pass.dispatchWorkgroups(256);
-        pass.setPipeline(this.pSort["scan_top"]);
-        pass.dispatchWorkgroups(1);
-        pass.setPipeline(this.pSort["add_offsets"]);
-        pass.dispatchWorkgroups(256);
-        pass.setPipeline(this.pSort["scatter"]);
-        pass.dispatchWorkgroups(wg);
-      }
+      pass.setBindGroup(0, this.bgPre);
+      pass.setPipeline(this.pPreprocess);
+      pass.dispatchWorkgroups(wg);
+      pass.setBindGroup(0, this.bgSort);
+      pass.setPipeline(this.pSort["clear_hist"]);
+      pass.dispatchWorkgroups(256);
+      pass.setPipeline(this.pSort["histogram"]);
+      pass.dispatchWorkgroups(wg);
+      pass.setPipeline(this.pSort["scan_blocks"]);
+      pass.dispatchWorkgroups(256);
+      pass.setPipeline(this.pSort["scan_top"]);
+      pass.dispatchWorkgroups(1);
+      pass.setPipeline(this.pSort["add_offsets"]);
+      pass.dispatchWorkgroups(256);
+      pass.setPipeline(this.pSort["scatter"]);
+      pass.dispatchWorkgroups(wg);
       pass.end();
     }
     // instance count -> indirect draw args
     enc.copyBufferToBuffer(this.bufMeta, 4, this.bufIndirect, 4, 4);
     let doPresentReadback = false;
-    if (!(this.skip & 8)) {
+    {
       let view: GPUTextureView;
       if (this.presentMode === "canvas") {
         view = this.context.getCurrentTexture().createView();
@@ -431,12 +425,9 @@ export class Engine {
           ? { querySet: this.querySet, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 }
           : undefined,
       });
-      if (!(this.skip & 32)) {
-        pass.setPipeline(this.pSplat);
-        pass.setBindGroup(0, this.bgSplat);
-        if (this.skip & 64) pass.draw(4, 0);
-        else pass.drawIndirect(this.bufIndirect, 0);
-      }
+      pass.setPipeline(this.pSplat);
+      pass.setBindGroup(0, this.bgSplat);
+      pass.drawIndirect(this.bufIndirect, 0);
       pass.end();
       if (this.presentMode === "readback" && !this.presentBusy && this.offTexture) {
         const bytesPerRow = Math.ceil((this.offW * 4) / 256) * 256;
@@ -450,7 +441,7 @@ export class Engine {
       enc.resolveQuerySet(this.querySet, 0, 8, this.bufQuery, 0);
       enc.copyBufferToBuffer(this.bufQuery, 0, this.bufQueryRead, 0, 64);
     }
-    const wantStats = !this.readbackBusy && this.frame % 10 === 0 && !(this.skip & 16);
+    const wantStats = !this.readbackBusy && this.frame % 10 === 0;
     if (wantStats) enc.copyBufferToBuffer(this.bufMeta, 0, this.bufReadback, 0, 8);
 
     dev.queue.submit([enc.finish()]);
