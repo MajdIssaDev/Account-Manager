@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Hybrid Deformable 3DGS — Live Demo</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --panel: rgba(10, 14, 20, .84);
+        --border: #2a3242;
+        --text: #dde3ee;
+        --muted: #8fa0ba;
+        --accent: #4a6db8;
+        --accent2: #2c8f6b;
+        --gold: #ffc83c;
+      }
+      html, body { margin: 0; height: 100%; background: #0b0e13; color: var(--text);
+                   font: 13px/1.45 system-ui, sans-serif; overflow: hidden; }
+      #canvas { position: fixed; inset: 0; width: 100%; height: 100%; touch-action: none; }
+      .glass { background: var(--panel); border: 1px solid var(--border);
+               border-radius: 10px; backdrop-filter: blur(8px); }
+
+      /* ---- compact stats chip ---- */
+      #chip { position: fixed; top: 10px; left: 10px; padding: 8px 12px; user-select: none;
+              max-width: 320px; }
+      .chip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      #chip h1 { font-size: 13px; margin: 0; letter-spacing: .02em; }
+      .chip-actions { display: flex; gap: 4px; flex-shrink: 0; }
+      .chip-actions button { min-width: 28px; min-height: 26px; padding: 0 7px; }
+      #stats { font-family: ui-monospace, monospace; font-size: 11px; white-space: pre;
+               color: var(--muted); }
+
+      /* ---- control panel ---- */
+      #panel { position: fixed; top: 92px; left: 10px; width: 236px; padding: 10px 12px;
+               user-select: none; max-height: calc(100vh - 120px); overflow-y: auto; }
+      #panel.hidden { display: none; }
+      #panel .sec { color: var(--muted); font-size: 10px; text-transform: uppercase;
+                    letter-spacing: .08em; margin: 10px 0 5px; }
+      #panel .sec:first-child { margin-top: 0; }
+      .row { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+      button, select { background: #1a2230; color: var(--text); border: 1px solid #2e3950;
+               border-radius: 7px; padding: 4px 9px; cursor: pointer; font-size: 12px; }
+      button:hover, select:hover { background: #232e42; }
+      button.active { background: var(--accent); border-color: #5f83cf; }
+      button.compare-on { background: var(--accent2); border-color: #3fae87; }
+      select { width: 100%; }
+      .slider { display: grid; grid-template-columns: 52px 1fr 40px; gap: 6px;
+                align-items: center; margin: 4px 0; font-size: 11px; color: var(--muted); }
+      .slider output { font-family: ui-monospace, monospace; text-align: right;
+                       color: var(--text); }
+      input[type=range] { width: 100%; accent-color: var(--accent); height: 14px; }
+
+      /* ---- compare divider + labels ---- */
+      #divider { position: fixed; top: 0; bottom: 0; width: 3px; background: var(--gold);
+                 opacity: .85; cursor: col-resize; display: none; z-index: 5; }
+      #divider::after { content: "◂ ▸"; position: absolute; top: 50%; left: 50%;
+                 transform: translate(-50%, -50%); background: var(--gold); color: #14181f;
+                 font-size: 11px; font-weight: 700; padding: 3px 7px; border-radius: 12px;
+                 white-space: nowrap; }
+      .side-label { position: fixed; top: 12px; padding: 4px 12px; border-radius: 20px;
+                 font-size: 12px; font-weight: 600; display: none; z-index: 4;
+                 border: 1px solid var(--border); background: var(--panel); }
+      #label-left { color: #ff9d7a; }
+      #label-right { color: #6fe0b2; }
+
+      /* ---- collider ring ---- */
+      #ball { position: fixed; border: 2px solid rgba(255, 200, 60, .85); border-radius: 50%;
+              pointer-events: none; display: none;
+              box-shadow: 0 0 12px rgba(255, 200, 60, .35) inset; }
+
+      /* ---- guided tour ---- */
+      #hint { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);
+              padding: 10px 16px; display: none; align-items: center; gap: 12px;
+              max-width: min(620px, 90vw); z-index: 6; }
+      #hint span { color: var(--text); }
+      #arrow { position: fixed; pointer-events: none; display: none; z-index: 6;
+               color: var(--gold); font-size: 30px; text-shadow: 0 2px 8px #000;
+               animation: bob 1.2s ease-in-out infinite; }
+      @keyframes bob { 50% { transform: translateY(-9px); } }
+      #intro { position: fixed; inset: 0; display: none; place-items: center;
+               background: rgba(5, 7, 10, .72); z-index: 10; }
+      #intro .card { max-width: 560px; margin: 16px; padding: 26px 30px; }
+      #intro h2 { margin: 0 0 10px; font-size: 20px; }
+      #intro p, #intro li { color: var(--muted); font-size: 14px; }
+      #intro .pipe { font-family: ui-monospace, monospace; font-size: 12px; color: var(--text);
+               background: #10151f; border: 1px solid var(--border); border-radius: 8px;
+               padding: 10px 14px; margin: 12px 0; white-space: pre; overflow-x: auto; }
+      #intro b { color: var(--text); }
+
+      #fallback { position: fixed; inset: 0; display: none; place-items: center;
+                  text-align: center; padding: 24px; }
+      #fallback .box { max-width: 560px; padding: 28px; }
+      a { color: #7aa5ff; }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="ball"></div>
+    <div id="divider"></div>
+    <div id="label-left" class="side-label">physics only</div>
+    <div id="label-right" class="side-label">physics + ML refinement</div>
+
+    <div id="chip" class="glass">
+      <div class="chip-head">
+        <h1>Hybrid Deformable 3DGS</h1>
+        <div class="chip-actions">
+          <button type="button" id="toggle-panel" title="Show/hide controls">⚙</button>
+          <button type="button" id="help" title="What am I looking at?">?</button>
+        </div>
+      </div>
+      <div id="stats">initializing…</div>
+    </div>
+
+    <div id="panel" class="glass hidden">
+      <div class="sec">Scene</div>
+      <select id="scene-select"></select>
+      <div class="sec">Rendering</div>
+      <div class="row" id="modes">
+        <button data-mode="0">Static</button>
+        <button data-mode="1">Physics</button>
+        <button data-mode="2" class="active">Hybrid</button>
+      </div>
+      <div class="row" style="margin-top:6px">
+        <button id="compare" title="Same simulation, split screen: left without ML, right with ML">
+          Compare: off</button>
+      </div>
+      <div class="sec">Interaction</div>
+      <div class="row">
+        <button id="ballmode">Move ball: off</button>
+        <button id="reset">Reset</button>
+      </div>
+      <div class="sec">Physics</div>
+      <div class="slider"><span>gravity</span>
+        <input id="gravity" type="range" min="-10" max="10" step="0.5" value="0" />
+        <output id="gravity-val">0.0</output></div>
+      <div class="slider"><span>spring</span>
+        <input id="spring" type="range" min="5" max="120" step="1" value="40" />
+        <output id="spring-val">40</output></div>
+      <div class="slider"><span>ball size</span>
+        <input id="ballsize" type="range" min="0.3" max="2.5" step="0.05" value="1" />
+        <output id="ballsize-val">1.0x</output></div>
+      <div class="sec">Camera</div>
+      <div class="row">
+        <button id="recenter">Recenter</button>
+        <button id="autorotate">Auto-rotate: off</button>
+      </div>
+      <div class="sec" style="margin-bottom:2px">Free look: drag orbit · right-drag pan ·
+        wheel zoom · double-click recenter</div>
+    </div>
+
+    <div id="hint" class="glass"><span id="hint-text"></span>
+      <button id="hint-next">Next</button><button id="hint-skip">Skip tour</button></div>
+    <div id="arrow">⮕</div>
+
+    <div id="intro">
+      <div class="card glass">
+        <h2>What am I looking at?</h2>
+        <p>A pre-trained <b>3D Gaussian Splatting</b> scene (a real photogrammetry scan made of
+        hundreds of thousands of soft "splats") that you can <b>poke in real time</b>.
+        Two layers cooperate every frame, entirely on your GPU:</p>
+        <div class="pipe">[A] particle physics   moves splat centers, stretches covariances   fast, but mushy
+[B] residual MLP      learned correction: position, shape, color     fixes contact detail
+     &darr;
+   3DGS rasterizer (WebGPU compute: cull &rarr; sort &rarr; blend)</div>
+        <p>The ML layer only touches splats near the yellow collider ball, and was trained to
+        imitate a 10&times; more expensive simulation. Use <b>Compare</b> to see the same
+        simulation with and without it, side by side.</p>
+        <div class="row" style="justify-content:flex-end; margin-top:14px">
+          <button id="intro-skip">Skip</button>
+          <button id="intro-start" class="active">Show me (guided tour)</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="fallback">
+      <div class="box glass">
+        <h2>WebGPU not available</h2>
+        <p>This live demo needs a browser with WebGPU (Chrome, Edge, or recent
+        Safari/Firefox). Here is the same interaction as a recording:</p>
+        <video src="fallback.mp4" controls autoplay muted loop playsinline
+               style="width:100%;border-radius:10px"></video>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
