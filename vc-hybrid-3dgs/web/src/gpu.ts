@@ -433,11 +433,11 @@ export class Engine {
    * of it (the ML pass composes residuals onto the render buffers in between).
    */
   renderFrame(camera: OrbitCamera, collider: Collider, params: SimParams, mode: Mode,
-              compare = false, splitFrac = 0.5): void {
+              compare = false, splitFrac = 0.5): boolean {
     // Backpressure for the readback path: without it we would submit frames far
     // faster than a software GPU completes them and the queue grows unboundedly
     // (canvas presentation has this pacing built in).
-    if (this.presentMode === "readback" && this.presentBusy) return;
+    if (this.presentMode === "readback" && this.presentBusy) return false;
 
     const dev = this.device;
     const n = this.n;
@@ -573,5 +573,6 @@ export class Engine {
       }).catch(() => { this.readbackBusy = false; });
     }
     this.frame++;
+    return true;
   }
 }

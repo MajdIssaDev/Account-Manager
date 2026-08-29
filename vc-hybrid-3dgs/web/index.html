@@ -23,9 +23,11 @@
 
       /* ---- compact stats chip ---- */
       #chip { position: fixed; top: 10px; left: 10px; padding: 8px 12px; user-select: none;
-              max-width: 300px; }
-      #chip h1 { font-size: 13px; margin: 0 0 3px; letter-spacing: .02em; }
-      #chip h1 button { float: right; margin-left: 8px; }
+              max-width: 320px; }
+      .chip-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      #chip h1 { font-size: 13px; margin: 0; letter-spacing: .02em; }
+      .chip-actions { display: flex; gap: 4px; flex-shrink: 0; }
+      .chip-actions button { min-width: 28px; min-height: 26px; padding: 0 7px; }
       #stats { font-family: ui-monospace, monospace; font-size: 11px; white-space: pre;
                color: var(--muted); }
 
@@ -100,10 +102,13 @@
     <div id="label-right" class="side-label">physics + ML refinement</div>
 
     <div id="chip" class="glass">
-      <h1>Hybrid Deformable 3DGS
-        <button id="toggle-panel" title="Show/hide controls">⚙</button>
-        <button id="help" title="What am I looking at?">?</button>
-      </h1>
+      <div class="chip-head">
+        <h1>Hybrid Deformable 3DGS</h1>
+        <div class="chip-actions">
+          <button type="button" id="toggle-panel" title="Show/hide controls">⚙</button>
+          <button type="button" id="help" title="What am I looking at?">?</button>
+        </div>
+      </div>
       <div id="stats">initializing…</div>
     </div>
 

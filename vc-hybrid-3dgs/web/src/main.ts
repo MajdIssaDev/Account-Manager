@@ -209,7 +209,10 @@ async function main(): Promise<void> {
     rotBtn.textContent = `Auto-rotate: ${autoRotate ? "on" : "off"}`;
     rotBtn.classList.toggle("active", autoRotate);
   };
-  $("toggle-panel").onclick = () => $("panel").classList.toggle("hidden");
+  $("toggle-panel").onclick = (e) => {
+    e.stopPropagation();
+    $("panel").classList.toggle("hidden");
+  };
 
   // ---- guided tour ----
   const hints: Record<number, string> = {
@@ -238,7 +241,16 @@ async function main(): Promise<void> {
   $("hint-skip").onclick = () => setTourStep(-1);
   $("intro-start").onclick = () => { introEl.style.display = "none"; setTourStep(1); };
   $("intro-skip").onclick = () => { introEl.style.display = "none"; setTourStep(-1); };
-  $("help").onclick = () => { introEl.style.display = "grid"; };
+  $("help").onclick = (e) => {
+    e.stopPropagation();
+    introEl.style.display = "grid";
+  };
+  introEl.addEventListener("click", (e) => {
+    if (e.target === introEl) introEl.style.display = "none";
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") introEl.style.display = "none";
+  });
   if (!localStorage.getItem("h3d-tour-done")) introEl.style.display = "grid";
 
   // ---- input ----
@@ -330,7 +342,7 @@ async function main(): Promise<void> {
     ];
     colliderPrev = [...collider.center] as Vec3;
 
-    engine.renderFrame(camera, collider, params, mode, compare, splitFrac);
+    const presented = engine.renderFrame(camera, collider, params, mode, compare, splitFrac);
 
     // ---- overlays (CSS pixels) ----
     const cw = canvas.clientWidth, ch = canvas.clientHeight;
@@ -377,7 +389,7 @@ async function main(): Promise<void> {
       labelRight.style.left = `${Math.min(cw - 180, x + (cw - x) / 2 - 80)}px`;
     }
 
-    frames++;
+    if (presented) frames++;
     if (now - fpsT > 500) {
       fps = (frames * 1000) / (now - fpsT);
       frames = 0;
