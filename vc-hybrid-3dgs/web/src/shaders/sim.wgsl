@@ -7,8 +7,8 @@
 //   dyn_f32    : pos[3n] | vel[3n] | log_scale[3n]
 //   state_u32  : state[n]           (bit0 active, bits 8+ activation frame)
 //   render_f32 : posR[3n] | scaleR[3n] | rotR[4n] | colorR[4n]  (rgba, a=opacity)
-//   meta_u32   : [0] affected_count | [1] visible_count |
-//                [2 .. 2+4096) grid_count | [4098 .. 4098+n) affected_idx
+//   meta_u32   : [0] affected_count | [1] visible_count | [2] near_count |
+//                [3 .. 3+4096) grid_count | [4099 .. 4099+n) affected_idx
 
 struct SimUniforms {
   collider_c : vec3f,
@@ -43,8 +43,8 @@ struct SimUniforms {
 
 const GRID_RES : u32 = 16u;
 const GRID_CELLS : u32 = 4096u;
-const META_GRID : u32 = 2u;
-const META_AFFECTED : u32 = 2u + 4096u;
+const META_GRID : u32 = 3u;
+const META_AFFECTED : u32 = 3u + 4096u;
 
 // ---------- packed accessors ----------
 fn pos0_of(i : u32) -> vec3f {
@@ -234,6 +234,7 @@ fn gather(@builtin(global_invocation_id) gid : vec3u) {
   atomicStore(&meta_u32[META_AFFECTED + slot], i);
 
   if (near) {
+    atomicAdd(&meta_u32[2], 1u);
     let cell = (2.0 * inter_r) / f32(GRID_RES);
     let g = clamp(vec3i(floor((d + inter_r) / cell)), vec3i(0), vec3i(i32(GRID_RES) - 1));
     let flat = (u32(g.z) * GRID_RES + u32(g.y)) * GRID_RES + u32(g.x);

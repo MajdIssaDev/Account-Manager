@@ -83,14 +83,25 @@ npm run dev        # http://localhost:5173  (Chromium with WebGPU)
 npm run build
 ```
 
-The demo loads `weights/weights.bin` (synced from `weights/` by the build) and a
-`.splat` scene from `web/public/scenes/`, falling back to the deterministic
-synthetic blob. Without WebGPU the page falls back to a recorded video.
+The demo loads `weights/weights.bin` (synced from `weights/` by the build) and
+`.splat` scenes from `web/public/scenes/` (fetch them with
+`python assets/fetch_scene.py plush nike train truck`), falling back to the
+deterministic synthetic blob. Without WebGPU the page falls back to a recorded
+video.
 
-URL parameters: `?scene=plush|synthetic|<url>`, `?n=40000` (synthetic splat
-count), `?mode=0|1|2` (Static / Physics / Hybrid), and `?present=readback`
-(renders offscreen and blits through a 2D canvas — needed on software-WebGPU
-machines like SwiftShader, whose swapchain presentation is unstable).
+Demo UI: a compact stats chip (fps, contact counts, gravity) keeps the object
+visible; ⚙ opens the control panel. Guided tour with an intro explainer, a
+scene picker, a split-screen **Compare mode** (one simulation rendered twice per
+frame — physics-only left of a draggable divider, physics + ML right of it),
+live physics sliders (gravity, spring, ball size), and free look (drag orbit,
+right-drag pan, wheel zoom, double-click recenter, auto-rotate).
+
+URL parameters: `?scene=plush|nike|train|truck|synthetic`, `?n=40000` (synthetic
+splat count), `?mode=0|1|2` (Static / Physics / Hybrid), `?compare=1`, and
+`?present=readback` (renders offscreen and blits through a 2D canvas — needed on
+software-WebGPU machines like SwiftShader, whose swapchain presentation is
+unstable; this path also applies frame backpressure so slow GPUs are not
+flooded with queued frames).
 
 ## The two layers
 

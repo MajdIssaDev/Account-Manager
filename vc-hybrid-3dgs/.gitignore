@@ -13,8 +13,11 @@ ml/runs/
 
 # scene data is fetched, not committed (assets/fetch_scene.py); the trained
 # demo weights (44 KB) and golden files ARE committed so everything works
-# out of the box
+# out of the box. web/public/scenes/plush.splat is the one tracked demo scan.
 assets/scenes/
+web/public/scenes/nike.splat
+web/public/scenes/train.splat
+web/public/scenes/truck.splat
 
 # editor / os
 .vscode/

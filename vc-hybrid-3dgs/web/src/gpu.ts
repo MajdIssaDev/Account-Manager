@@ -28,11 +28,11 @@ export interface Collider { center: [number, number, number]; radius: number;
                             velocity: [number, number, number]; }
 
 export interface FrameStats {
-  visible: number; affected: number;
+  visible: number; affected: number; near: number;
   gpuMs: { sim: number; ml: number; prep: number; render: number } | null;
 }
 
-const META_HEADER = 2;
+const META_HEADER = 3;
 const GRID_CELLS = 4096;
 
 export class Engine {
@@ -68,6 +68,10 @@ export class Engine {
   private pPreprocess!: GPUComputePipeline;
   private pSort: Record<string, GPUComputePipeline> = {};
   private pSplat!: GPURenderPipeline;
+  private simLayout!: GPUBindGroupLayout;
+  private preLayout!: GPUBindGroupLayout;
+  private sortLayout!: GPUBindGroupLayout;
+  private splatLayout!: GPUBindGroupLayout;
 
   private bgSim!: GPUBindGroup;
   private bgPre!: GPUBindGroup;
@@ -82,7 +86,8 @@ export class Engine {
 
   private frame = 0;
   private readbackBusy = false;
-  private stats: FrameStats = { visible: 0, affected: 0, gpuMs: null };
+  private stats: FrameStats = { visible: 0, affected: 0, near: 0, gpuMs: null };
+  private ownedBuffers: GPUBuffer[] = [];
 
   // readback presentation (software-WebGPU fallback)
   private presentMode: "canvas" | "readback" = "canvas";
@@ -125,17 +130,46 @@ export class Engine {
       this.bufQueryRead = this.device.createBuffer({
         size: 8 * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
     }
+
+    // Scene-independent buffers, created once. Recreating these on scene switch
+    // would destroy buffers with in-flight mapAsync and poison later submits.
+    const dev = this.device;
+    this.bufHist = dev.createBuffer({
+      size: 65536 * 4, usage: GPUBufferUsage.STORAGE, label: "hist" });
+    this.bufBlockSums = dev.createBuffer({
+      size: 256 * 4, usage: GPUBufferUsage.STORAGE, label: "blockSums" });
+    this.bufSimU = dev.createBuffer({
+      size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "simU" });
+    this.bufCamU = dev.createBuffer({
+      size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, label: "camU" });
+    this.bufIndirect = dev.createBuffer({
+      size: 16, usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST, label: "indirect" });
+    dev.queue.writeBuffer(this.bufIndirect, 0, new Uint32Array([4, 0, 0, 0]));
+    this.bufReadback = dev.createBuffer({
+      size: 12, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, label: "readback" });
+    this.bufWeights = dev.createBuffer({
+      size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      label: "weights-placeholder" });
+
+    this.createPipelines();
   }
 
   setScene(scene: Scene): void {
+    // release buffers from a previously loaded scene (scene switcher)
+    for (const b of this.ownedBuffers) b.destroy();
+    this.ownedBuffers = [];
+
     this.scene = scene;
     this.n = scene.n;
     const n = this.n;
     const dev = this.device;
     const S = GPUBufferUsage.STORAGE;
 
-    const mk = (size: number, usage: number, label: string) =>
-      dev.createBuffer({ size: Math.max(size, 16), usage, label });
+    const mk = (size: number, usage: number, label: string) => {
+      const b = dev.createBuffer({ size: Math.max(size, 16), usage, label });
+      this.ownedBuffers.push(b);
+      return b;
+    };
 
     // static: pos0 | ls0 | rot0 | opacity | color0  (14n f32)
     const staticData = new Float32Array(14 * n);
@@ -155,18 +189,9 @@ export class Engine {
     this.bufInstances = mk(12 * n * 4, S, "instances");
     this.bufKeys = mk(n * 4, S, "keys");
     this.bufOrder = mk(n * 4, S, "order");
-    this.bufHist = mk(65536 * 4, S, "hist");
-    this.bufBlockSums = mk(256 * 4, S, "blockSums");
-    this.bufSimU = mk(256, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, "simU");
-    this.bufCamU = mk(256, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, "camU");
-    this.bufIndirect = mk(16, GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST, "indirect");
-    dev.queue.writeBuffer(this.bufIndirect, 0, new Uint32Array([4, 0, 0, 0]));
-    this.bufReadback = mk(8, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, "readback");
-    if (!this.bufWeights)
-      this.bufWeights = mk(16, S | GPUBufferUsage.COPY_DST, "weights");
 
     this.reset();
-    this.createPipelines();
+    this.createBindGroups();
   }
 
   setWeights(flat: Float32Array<ArrayBuffer>): void {
@@ -175,7 +200,7 @@ export class Engine {
       label: "weights" });
     this.device.queue.writeBuffer(this.bufWeights, 0, flat);
     this.hasWeights = true;
-    if (this.scene) this.createPipelines();  // rebind
+    if (this.scene) this.createBindGroups();  // rebind the new weights buffer
   }
 
   get weightsLoaded(): boolean { return this.hasWeights; }
@@ -191,6 +216,9 @@ export class Engine {
     this.device.queue.writeBuffer(this.bufState, 0, new Uint32Array(n));
   }
 
+  /** Shader modules, layouts and pipelines are scene-independent — built once.
+   *  (Rebuilding them per scene forces a full shader recompile, which stalls
+   *  the queue for seconds on software WebGPU implementations.) */
   private createPipelines(): void {
     const dev = this.device;
     const mkModule = (code: string, label: string) => dev.createShaderModule({ code, label });
@@ -208,21 +236,21 @@ export class Engine {
           buffer: { type: type as GPUBufferBindingType },
         })),
       });
-    const simLayout = bgl([
+    this.simLayout = bgl([
       [0, "uniform", C], [1, "read-only-storage", C], [2, "storage", C],
       [3, "storage", C], [4, "storage", C], [5, "storage", C],
       [6, "read-only-storage", C],
     ]);
-    const preLayout = bgl([
+    this.preLayout = bgl([
       [0, "uniform", C], [1, "read-only-storage", C], [2, "storage", C],
       [3, "storage", C], [4, "storage", C],
     ]);
-    const sortLayout = bgl([
+    this.sortLayout = bgl([
       [0, "storage", C], [1, "storage", C], [2, "read-only-storage", C],
       [3, "storage", C], [4, "storage", C],
     ]);
     const V = GPUShaderStage.VERTEX;
-    const splatLayout = bgl([
+    this.splatLayout = bgl([
       [0, "uniform", V], [1, "read-only-storage", V], [2, "read-only-storage", V],
     ]);
 
@@ -232,16 +260,16 @@ export class Engine {
         compute: { module, entryPoint },
       });
 
-    this.pPhysics = cp(sim, "physics_step", simLayout);
-    this.pBuildRender = cp(sim, "build_render", simLayout);
-    this.pGather = cp(sim, "gather", simLayout);
-    this.pMlp = cp(sim, "mlp_apply", simLayout);
-    this.pPreprocess = cp(render, "preprocess", preLayout);
+    this.pPhysics = cp(sim, "physics_step", this.simLayout);
+    this.pBuildRender = cp(sim, "build_render", this.simLayout);
+    this.pGather = cp(sim, "gather", this.simLayout);
+    this.pMlp = cp(sim, "mlp_apply", this.simLayout);
+    this.pPreprocess = cp(render, "preprocess", this.preLayout);
     for (const e of ["clear_hist", "histogram", "scan_blocks", "scan_top", "add_offsets",
-                     "scatter"]) this.pSort[e] = cp(sort, e, sortLayout);
+                     "scatter"]) this.pSort[e] = cp(sort, e, this.sortLayout);
 
     this.pSplat = dev.createRenderPipeline({
-      layout: dev.createPipelineLayout({ bindGroupLayouts: [splatLayout] }),
+      layout: dev.createPipelineLayout({ bindGroupLayouts: [this.splatLayout] }),
       vertex: { module: splat, entryPoint: "vs" },
       fragment: {
         module: splat, entryPoint: "fs",
@@ -255,9 +283,13 @@ export class Engine {
       },
       primitive: { topology: "triangle-strip" },
     });
+  }
 
+  /** Bind groups reference scene-sized buffers — rebuilt on every scene switch. */
+  private createBindGroups(): void {
+    const dev = this.device;
     this.bgSim = dev.createBindGroup({
-      layout: simLayout,
+      layout: this.simLayout,
       entries: [
         { binding: 0, resource: { buffer: this.bufSimU } },
         { binding: 1, resource: { buffer: this.bufStatic } },
@@ -269,7 +301,7 @@ export class Engine {
       ],
     });
     this.bgPre = dev.createBindGroup({
-      layout: preLayout,
+      layout: this.preLayout,
       entries: [
         { binding: 0, resource: { buffer: this.bufCamU } },
         { binding: 1, resource: { buffer: this.bufRender } },
@@ -279,7 +311,7 @@ export class Engine {
       ],
     });
     this.bgSort = dev.createBindGroup({
-      layout: sortLayout,
+      layout: this.sortLayout,
       entries: [
         { binding: 0, resource: { buffer: this.bufHist } },
         { binding: 1, resource: { buffer: this.bufBlockSums } },
@@ -289,7 +321,7 @@ export class Engine {
       ],
     });
     this.bgSplat = dev.createBindGroup({
-      layout: splatLayout,
+      layout: this.splatLayout,
       entries: [
         { binding: 0, resource: { buffer: this.bufCamU } },
         { binding: 1, resource: { buffer: this.bufInstances } },
@@ -333,116 +365,169 @@ export class Engine {
     this.device.queue.writeBuffer(this.bufCamU, 0, buf);
   }
 
-  renderFrame(camera: OrbitCamera, collider: Collider, params: SimParams, mode: Mode): void {
+  /** Encodes preprocess + counting sort + indirect-args copy for the current
+   *  render buffers. Must run after any pass that mutates them. */
+  private encodePrepSort(enc: GPUCommandEncoder,
+                         timestampWrites?: GPUComputePassTimestampWrites): void {
+    const wg = Math.ceil(this.n / 256);
+    const pass = enc.beginComputePass({ timestampWrites, label: "prep+sort" });
+    pass.setBindGroup(0, this.bgPre);
+    pass.setPipeline(this.pPreprocess);
+    pass.dispatchWorkgroups(wg);
+    pass.setBindGroup(0, this.bgSort);
+    pass.setPipeline(this.pSort["clear_hist"]);
+    pass.dispatchWorkgroups(256);
+    pass.setPipeline(this.pSort["histogram"]);
+    pass.dispatchWorkgroups(wg);
+    pass.setPipeline(this.pSort["scan_blocks"]);
+    pass.dispatchWorkgroups(256);
+    pass.setPipeline(this.pSort["scan_top"]);
+    pass.dispatchWorkgroups(1);
+    pass.setPipeline(this.pSort["add_offsets"]);
+    pass.dispatchWorkgroups(256);
+    pass.setPipeline(this.pSort["scatter"]);
+    pass.dispatchWorkgroups(wg);
+    pass.end();
+    enc.copyBufferToBuffer(this.bufMeta, 4, this.bufIndirect, 4, 4);
+  }
+
+  private encodeDraw(enc: GPUCommandEncoder, view: GPUTextureView, clear: boolean,
+                     scissor: [number, number, number, number] | null,
+                     timestampWrites?: GPURenderPassTimestampWrites): void {
+    const pass = enc.beginRenderPass({
+      colorAttachments: [{
+        view, loadOp: clear ? "clear" : "load", storeOp: "store",
+        clearValue: { r: 0.043, g: 0.055, b: 0.075, a: 1 },
+      }],
+      timestampWrites,
+    });
+    if (scissor) pass.setScissorRect(...scissor);
+    pass.setPipeline(this.pSplat);
+    pass.setBindGroup(0, this.bgSplat);
+    pass.drawIndirect(this.bufIndirect, 0);
+    pass.end();
+  }
+
+  private acquireTargetView(): GPUTextureView {
+    if (this.presentMode === "canvas") return this.context.getCurrentTexture().createView();
+    const w = this.canvas.width, h = this.canvas.height;
+    if (!this.offTexture || this.offW !== w || this.offH !== h) {
+      this.offTexture?.destroy();
+      this.offTexture = this.device.createTexture({
+        size: [w, h], format: this.format,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+      });
+      this.bufPresent?.destroy();
+      const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+      this.bufPresent = this.device.createBuffer({
+        size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      this.offW = w;
+      this.offH = h;
+    }
+    return this.offTexture.createView();
+  }
+
+  /**
+   * Renders one frame. With `compare` set, the same simulation state is drawn
+   * twice into one frame: physics-only left of `splitFrac`, physics+ML right
+   * of it (the ML pass composes residuals onto the render buffers in between).
+   */
+  renderFrame(camera: OrbitCamera, collider: Collider, params: SimParams, mode: Mode,
+              compare = false, splitFrac = 0.5): void {
+    // Backpressure for the readback path: without it we would submit frames far
+    // faster than a software GPU completes them and the queue grows unboundedly
+    // (canvas presentation has this pacing built in).
+    if (this.presentMode === "readback" && this.presentBusy) return;
+
     const dev = this.device;
     const n = this.n;
     const wg = Math.ceil(n / 256);
+    if (compare && !this.hasWeights) compare = false;
 
-    this.writeSimUniforms(collider, params, mode);
+    this.writeSimUniforms(collider, params, compare ? Mode.Hybrid : mode);
     this.writeCamUniforms(camera);
 
     const enc = dev.createCommandEncoder();
     enc.clearBuffer(this.bufMeta, 0, (META_HEADER + GRID_CELLS) * 4);
 
     const ts = (i: number): GPUComputePassTimestampWrites | undefined =>
-      this.querySet ? { querySet: this.querySet, beginningOfPassWriteIndex: i * 2,
-                        endOfPassWriteIndex: i * 2 + 1 } : undefined;
+      this.querySet && !compare
+        ? { querySet: this.querySet, beginningOfPassWriteIndex: i * 2,
+            endOfPassWriteIndex: i * 2 + 1 }
+        : undefined;
 
+    const dynamic = compare || mode !== Mode.Static;
     {
       const pass = enc.beginComputePass({ timestampWrites: ts(0), label: "sim" });
       pass.setBindGroup(0, this.bgSim);
-      if (mode !== Mode.Static) {
+      if (dynamic) {
         pass.setPipeline(this.pPhysics);
         for (let s = 0; s < params.substeps; s++) pass.dispatchWorkgroups(wg);
       }
       pass.setPipeline(this.pBuildRender);
       pass.dispatchWorkgroups(wg);
-      if (mode !== Mode.Static) {
+      if (dynamic) {
         pass.setPipeline(this.pGather);
         pass.dispatchWorkgroups(wg);
       }
       pass.end();
     }
-    {
-      const pass = enc.beginComputePass({ timestampWrites: ts(1), label: "ml" });
-      if (mode === Mode.Hybrid && this.hasWeights) {
-        pass.setBindGroup(0, this.bgSim);
-        pass.setPipeline(this.pMlp);
-        pass.dispatchWorkgroups(Math.ceil(n / 64));
-      }
-      pass.end();
-    }
-    {
-      const pass = enc.beginComputePass({ timestampWrites: ts(2), label: "prep+sort" });
-      pass.setBindGroup(0, this.bgPre);
-      pass.setPipeline(this.pPreprocess);
-      pass.dispatchWorkgroups(wg);
-      pass.setBindGroup(0, this.bgSort);
-      pass.setPipeline(this.pSort["clear_hist"]);
-      pass.dispatchWorkgroups(256);
-      pass.setPipeline(this.pSort["histogram"]);
-      pass.dispatchWorkgroups(wg);
-      pass.setPipeline(this.pSort["scan_blocks"]);
-      pass.dispatchWorkgroups(256);
-      pass.setPipeline(this.pSort["scan_top"]);
-      pass.dispatchWorkgroups(1);
-      pass.setPipeline(this.pSort["add_offsets"]);
-      pass.dispatchWorkgroups(256);
-      pass.setPipeline(this.pSort["scatter"]);
-      pass.dispatchWorkgroups(wg);
-      pass.end();
-    }
-    // instance count -> indirect draw args
-    enc.copyBufferToBuffer(this.bufMeta, 4, this.bufIndirect, 4, 4);
+
     let doPresentReadback = false;
-    {
-      let view: GPUTextureView;
-      if (this.presentMode === "canvas") {
-        view = this.context.getCurrentTexture().createView();
-      } else {
-        const w = this.canvas.width, h = this.canvas.height;
-        if (!this.offTexture || this.offW !== w || this.offH !== h) {
-          this.offTexture?.destroy();
-          this.offTexture = dev.createTexture({
-            size: [w, h], format: this.format,
-            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
-          });
-          this.bufPresent?.destroy();
-          const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
-          this.bufPresent = dev.createBuffer({
-            size: bytesPerRow * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-          this.offW = w;
-          this.offH = h;
-        }
-        view = this.offTexture.createView();
-      }
-      const pass = enc.beginRenderPass({
-        colorAttachments: [{
-          view, loadOp: "clear", storeOp: "store",
-          clearValue: { r: 0.043, g: 0.055, b: 0.075, a: 1 },
-        }],
-        timestampWrites: this.querySet
-          ? { querySet: this.querySet, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 }
-          : undefined,
-      });
-      pass.setPipeline(this.pSplat);
-      pass.setBindGroup(0, this.bgSplat);
-      pass.drawIndirect(this.bufIndirect, 0);
-      pass.end();
+    const finishTarget = () => {
       if (this.presentMode === "readback" && !this.presentBusy && this.offTexture) {
         const bytesPerRow = Math.ceil((this.offW * 4) / 256) * 256;
         enc.copyTextureToBuffer({ texture: this.offTexture },
           { buffer: this.bufPresent!, bytesPerRow }, [this.offW, this.offH]);
         doPresentReadback = true;
       }
+    };
+
+    if (compare) {
+      // A: physics-only state (render buffers hold the raw physics state)
+      const view = this.acquireTargetView();
+      const w = this.canvas.width, h = this.canvas.height;
+      const splitX = Math.min(w - 1, Math.max(1, Math.floor(w * splitFrac)));
+      this.encodePrepSort(enc);
+      this.encodeDraw(enc, view, true, [0, 0, splitX, h]);
+      // B: compose ML residuals onto the same state, re-emit instances, draw right
+      enc.clearBuffer(this.bufMeta, 4, 4);  // reset visible counter
+      {
+        const pass = enc.beginComputePass({ label: "ml" });
+        pass.setBindGroup(0, this.bgSim);
+        pass.setPipeline(this.pMlp);
+        pass.dispatchWorkgroups(Math.ceil(n / 64));
+        pass.end();
+      }
+      this.encodePrepSort(enc);
+      this.encodeDraw(enc, view, false, [splitX, 0, w - splitX, h]);
+      finishTarget();
+    } else {
+      {
+        const pass = enc.beginComputePass({ timestampWrites: ts(1), label: "ml" });
+        if (mode === Mode.Hybrid && this.hasWeights) {
+          pass.setBindGroup(0, this.bgSim);
+          pass.setPipeline(this.pMlp);
+          pass.dispatchWorkgroups(Math.ceil(n / 64));
+        }
+        pass.end();
+      }
+      this.encodePrepSort(enc, ts(2));
+      const view = this.acquireTargetView();
+      this.encodeDraw(enc, view, true, null,
+        this.querySet && !compare
+          ? { querySet: this.querySet, beginningOfPassWriteIndex: 6, endOfPassWriteIndex: 7 }
+          : undefined);
+      finishTarget();
     }
 
-    if (this.querySet && !this.readbackBusy && this.frame % 10 === 0) {
-      enc.resolveQuerySet(this.querySet, 0, 8, this.bufQuery, 0);
+    const wantTimings = this.querySet && !compare && !this.readbackBusy && this.frame % 10 === 0;
+    if (wantTimings) {
+      enc.resolveQuerySet(this.querySet!, 0, 8, this.bufQuery, 0);
       enc.copyBufferToBuffer(this.bufQuery, 0, this.bufQueryRead, 0, 64);
     }
     const wantStats = !this.readbackBusy && this.frame % 10 === 0;
-    if (wantStats) enc.copyBufferToBuffer(this.bufMeta, 0, this.bufReadback, 0, 8);
+    if (wantStats) enc.copyBufferToBuffer(this.bufMeta, 0, this.bufReadback, 0, 12);
 
     dev.queue.submit([enc.finish()]);
 
@@ -466,13 +551,14 @@ export class Engine {
     if (wantStats) {
       this.readbackBusy = true;
       const done: Promise<void>[] = [this.bufReadback.mapAsync(GPUMapMode.READ)];
-      if (this.querySet) done.push(this.bufQueryRead.mapAsync(GPUMapMode.READ));
+      if (wantTimings) done.push(this.bufQueryRead.mapAsync(GPUMapMode.READ));
       Promise.all(done).then(() => {
         const counts = new Uint32Array(this.bufReadback.getMappedRange().slice(0));
         this.bufReadback.unmap();
         this.stats.affected = counts[0];
         this.stats.visible = counts[1];
-        if (this.querySet) {
+        this.stats.near = counts[2];
+        if (wantTimings) {
           const q = new BigUint64Array(this.bufQueryRead.getMappedRange().slice(0));
           this.bufQueryRead.unmap();
           const ms = (a: number, b: number) => Number(q[b] - q[a]) / 1e6;
